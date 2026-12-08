@@ -1187,7 +1187,10 @@ nav.tabs button[aria-selected="true"] .rdot{box-shadow:0 0 0 2px var(--red-ink)}
         <div class="msg" id="imp-msg" role="status"></div>
         <div id="imp-log"></div>
       </div>
-      <label>Zoek project<input id="w-zoek" type="search" placeholder="Projectnummer, naam of plaats"></label>
+      <div class="toolbar" style="align-items:flex-end"><label style="flex:1;min-width:200px">Zoek project<input id="w-zoek" type="search" placeholder="Projectnummer, naam of plaats"></label>
+        <label class="allw" style="padding:9px 12px"><input type="checkbox" id="w-xlsx-oud"> ook afgesloten</label>
+        <button class="btn ghost sm" id="w-xlsx" type="button" title="Excel-lijst die je kunt inlezen in de facturen-app">Exporteer naar Excel (facturen)</button></div>
+      <div class="msg" id="w-xlsx-msg" role="status"></div>
       <div class="werken" id="werken"></div>
     </div>
   </section>
@@ -1880,6 +1883,19 @@ $("#v-bestellingen").addEventListener("click",async e=>{const t=e.target;if(t.da
   if(!t.dataset.bsst)return;const b=(state.bestellingen||[]).find(x=>x._sid===t.dataset.bsid);if(!b)return;const nieuw=t.dataset.bsst;
   if(nieuw==="afgewezen"&&!await vraag("Bestelling afwijzen?",`${bsAantal(b)} ${b.wat} van ${b.monteur} afwijzen?`,"Ja, afwijzen"))return;
   t.disabled=true;try{await state.db.collection("kantoor/config/bestelstatus").doc(b._sid).set({...((state.bestelStatus||{})[b._sid]||{}),status:nieuw,op:new Date().toISOString(),door:fi.naam.value.trim()||(state.office?"Kantoor":""),archief:false});const m=$("#bs-msg");m.className="msg ok";m.textContent=`${b.monteur}: ${b.wat} → ${BS_ST[nieuw]}.`}catch(err){t.disabled=false;$("#bs-msg").className="msg err";$("#bs-msg").textContent="Opslaan mislukt."}});
+$("#w-xlsx").addEventListener("click",async()=>{const m=$("#w-xlsx-msg");m.className="msg";
+  if(!state.dl||typeof XLSX==="undefined"){m.className="msg err";m.textContent="Downloaden is in deze weergave niet beschikbaar.";return}
+  const oud=$("#w-xlsx-oud").checked,q=($("#w-zoek").value||"").trim().toLowerCase();
+  const L=[...state.werken].filter(w=>(oud||w.actief!==false)&&(!q||(w.nr+" "+w.naam+" "+(w.plaats||"")).toLowerCase().includes(q))).sort((a,b)=>String(a.nr).localeCompare(String(b.nr),"nl",{numeric:true}));
+  if(!L.length){m.className="msg err";m.textContent="Geen projecten om te exporteren.";return}
+  // Kolommen in de volgorde die de facturen-app (Projecten importeren) verwacht; adres, plaats en status als extra info erachter.
+  const a=[["Projectnaam","Opdrachtgever","Aanneemsom excl. BTW","Offertenummer","Werknummer","Onze referentie","Startdatum","Einddatum","Adres","Plaats","Status"]];
+  L.forEach(w=>a.push([w.naam||"","","","","",w.nr||"","","",w.adres||"",w.plaats||"",w.actief===false?"Afgesloten":"Actief"]));
+  const ws=XLSX.utils.aoa_to_sheet(a);ws["!cols"]=[44,24,18,14,14,16,12,12,26,16,11].map(x=>({wch:x}));ws["!autofilter"]={ref:`A1:K${a.length}`};ws["!freeze"]={xSplit:0,ySplit:1};
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Projecten");
+  const d=new Date(),fn=`Alwiti projecten ${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}.xlsx`;
+  try{await state.dl.save({filename:fn,data:new Blob([XLSX.write(wb,{bookType:"xlsx",type:"array"})])});m.className="msg ok";m.textContent=`${L.length} ${L.length===1?"project":"projecten"} geëxporteerd. Vul in Excel eventueel opdrachtgever en aanneemsom aan en lees het bestand in bij de facturen-app → Projecten importeren. Het projectnummer staat bij "Onze referentie".`}
+  catch(err){m.className="msg err";m.textContent="Downloaden mislukt."}});
 $("#bs-xlsx").addEventListener("click",async()=>{const m=$("#bs-msg"),L=bsFilter();m.className="msg";if(!state.dl||typeof XLSX==="undefined"){m.className="msg err";m.textContent="Downloaden is in deze weergave niet beschikbaar.";return}if(!L.length){m.className="msg err";m.textContent="Geen bestellingen in deze selectie.";return}
   const a=[["Datum","Monteur","Wat","Aantal","Eenheid","Maat","Soort","Projectnummer","Project","Nodig vóór","Opmerking","Status","Status gewijzigd op"]];L.forEach(b=>{const i=(state.bestelStatus||{})[b._sid]||{};a.push([parse(b.datum),b.monteur,b.wat,Number(b.aantal)||0,b.eenheid||"",b.maat||"",b.categorie,b.projectNr||"",b.projectNaam||"",b.nodig?parse(b.nodig):"",b.opmerking||"",BS_ST[bsStatus(b)],(i.op||"").slice(0,10)])});
   const ws=XLSX.utils.aoa_to_sheet(a,{cellDates:true});for(let i=2;i<=a.length;i++){["A","J"].forEach(c=>{if(ws[c+i]&&ws[c+i].t==="d")ws[c+i].z="dd-mm-yyyy"})}ws["!cols"]=[11,22,40,8,9,8,22,13,30,11,36,11,14].map(w=>({wch:w}));ws["!autofilter"]={ref:`A1:M${a.length}`};
