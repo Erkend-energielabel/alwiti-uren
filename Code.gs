@@ -141,6 +141,13 @@ function auth_(body) {
 
 function kantoor_(me) { return me.rol === 'kantoor'; }
 
+/** Monteurs die van kantoor alle bestellingen mogen zien en afhandelen (instelling in de app). */
+function bestelBeheer_(me, docs) {
+  if (kantoor_(me)) return true;
+  var c = docs['kantoor/config'] && docs['kantoor/config'].d;
+  return !!(c && Array.isArray(c.bestelBeheer) && c.bestelBeheer.indexOf(me.id) >= 0);
+}
+
 /** Geblokkeerde monteurs (instelling in de app) kunnen niet meer inloggen of opslaan. */
 function checkBlok_(me, docs) {
   if (kantoor_(me)) return;
@@ -249,9 +256,14 @@ function rij_(p, json, ts, breed) {
   return r;
 }
 
-function magLezen_(me, p) {
+function magLezen_(me, p, beheer) {
   if (kantoor_(me)) return true;
   var u = me.id, s = p.split('/');
+  if (beheer) {
+    if (/^uren\/[^\/]+$/.test(p)) return true;
+    if (s.length === 4 && s[0] === 'uren' && (s[2] === 'bestellingen' || s[2] === 'antwoorden')) return true;
+    if (s.length === 4 && s[0] === 'kantoor' && s[2] === 'bestelstatus') return true;
+  }
   if (p === 'kantoor/config') return true;
   if (/^kantoor\/config\/werken\/[^\/]+$/.test(p)) return true;
   if (p === 'kantoor/config/topper/huidig') return true;
@@ -267,6 +279,7 @@ function magLezen_(me, p) {
 function magSchrijven_(me, op, huidig, docs) {
   if (kantoor_(me)) return true;
   var u = me.id, p = op.p, s = p.split('/');
+  if (s.length === 4 && s[0] === 'kantoor' && s[1] === 'config' && s[2] === 'bestelstatus' && bestelBeheer_(me, docs)) return op.op !== 'delete';
   if (p === 'uren/' + u) return op.op !== 'delete';
   if (p === 'sociaal/' + u) return op.op !== 'delete' && JSON.stringify(op.d || {}).length <= 300000;
   if (s.length === 4 && s[0] === 'uren' && s[1] === u && s[2] === 'items') {
@@ -313,10 +326,11 @@ function sync_(body) {
     if (kantoor_(me) && !since) zorgMonteurDocs_();
     var data = leesData_(), docs = [], max = since;
     checkBlok_(me, data.docs);
+    var beheer = bestelBeheer_(me, data.docs);
     Object.keys(data.docs).forEach(function (p) {
       var x = data.docs[p];
       if (x.ts > max) max = x.ts;
-      if (x.ts > since && magLezen_(me, p)) docs.push({ p: p, d: x.d });
+      if (x.ts > since && magLezen_(me, p, beheer)) docs.push({ p: p, d: x.d });
     });
     res = { ok: true, me: me, now: Math.max(max, Number(PropertiesService.getScriptProperties().getProperty('lastTs')) || 0), docs: docs };
   } finally { lock.releaseLock(); }
@@ -433,7 +447,14 @@ function foto_(body) {
   if (!kantoor_(me) && rijen[0].uid !== me.id) {
     // foto's die kantoor plaatst (bijv. bij Alwiti nieuws) mag iedereen zien
     var maker = monteurs_().filter(function (x) { return x.id === rijen[0].uid; })[0];
-    if (!maker || maker.rol !== 'kantoor') throw fout_('Geen toegang tot deze foto.', 'denied');
+    if (!maker || maker.rol !== 'kantoor') {
+      // monteurs die bestellingen afhandelen mogen de foto's bij bestellingen zien
+      var alle = leesData_().docs, magBest = false;
+      if (bestelBeheer_(me, alle)) Object.keys(alle).forEach(function (q) {
+        if (!magBest && /^uren\/[^\/]+\/bestellingen\/[^\/]+$/.test(q) && alle[q].d && alle[q].d.foto === fid) magBest = true;
+      });
+      if (!magBest) throw fout_('Geen toegang tot deze foto.', 'denied');
+    }
   }
   var min = rijen[0].rij, max = rijen[rijen.length - 1].rij;
   var blok = sh.getRange(min, 1, max - min + 1, 4).getValues();
@@ -546,7 +567,7 @@ function bouwBestellingen_(docs) {
     var st = docs['kantoor/config/bestelstatus/' + m[1] + '__' + m[2]];
     var s = st && st.d || {};
     rijen.push([b.datum || '', b.monteur || '', b.wat || '', Number(b.aantal) || 0, b.eenheid || '', b.maat || '', b.categorie || '',
-      [b.projectNr, b.projectNaam].filter(Boolean).join(' '), b.nodig || '', b.opmerking || '', BS_ST[s.status || 'aangevraagd'] || s.status, (s.op || '').slice(0, 10),
+      [b.projectNr, b.projectNaam].filter(Boolean).join(' '), b.nodig || '', b.opmerking || '', (BS_ST[s.status || 'aangevraagd'] || s.status) + (s.archief ? ' (gearchiveerd)' : ''), (s.op || '').slice(0, 10),
       (s.vragen || []).map(function (v) { var a = docs['uren/' + m[1] + '/antwoorden/' + v.id]; return 'Vraag: ' + v.tekst + (a && a.d ? ' | Antwoord: ' + a.d.tekst : ' | (nog geen antwoord)'); }).join('\n')]);
   });
   rijen.sort(function (a, b) { return String(b[0]).localeCompare(String(a[0])); });
